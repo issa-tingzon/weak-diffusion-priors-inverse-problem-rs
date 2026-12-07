@@ -136,7 +136,7 @@ def main():
         "--task",
         type=str,
         required=True,
-        choices=["inpainting", "gaussian", "super", "nonlinear", "cloud20", "cloud40", "cloud60", "cloud80"],
+        choices=["inpainting", "gaussian", "super", "nonlinear", "cloud20", "cloud40", "cloud60", "cloud80", "cloud100"],
     )
     parser.add_argument('--dataset', type=str, required=True,
                        choices=['celeba', 'church', 'bedroom', 'whu'],

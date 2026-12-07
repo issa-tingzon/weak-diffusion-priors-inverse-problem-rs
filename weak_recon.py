@@ -81,16 +81,23 @@ def process_image(
         meas_h, meas_w = measurement.shape[-2:]
         train_keep_ratio = early_stop_ratio
         if op_cloud_removal:
-            available_weight = (1.0 - forward_op.opacity * cloud_mask).clamp(min=0.0)
-            random_draw = torch.rand_like(available_weight)
-            train_mask = ((random_draw < train_keep_ratio)).float()
+            random_draw = torch.rand_like(cloud_mask)
+            train_mask = (random_draw < train_keep_ratio).float()
             val_mask = 1.0 - train_mask
 
-            train_weight3 = train_mask * available_weight
-            val_weight3 = val_mask * available_weight
+             # Make masks [B, 1, H, W]
+            if train_mask.ndim == 2:
+                train_mask = train_mask.unsqueeze(0).unsqueeze(0)
+                val_mask = val_mask.unsqueeze(0).unsqueeze(0)
+            elif train_mask.ndim == 3:
+                train_mask = train_mask.unsqueeze(1)
+                val_mask = val_mask.unsqueeze(1)
 
-            y_train = (train_weight3 * measurement).detach()
-            y_val = (val_weight3 * measurement).detach()
+            train_mask3 = train_mask.expand_as(measurement)
+            val_mask3 = val_mask.expand_as(measurement)
+
+            y_train = (train_mask3 * measurement).detach()
+            y_val = (val_mask3 * measurement).detach()
         else:
             if op_inpainting:
                 available_mask = mask_3ch[0, 0:1].to(device)  # single channel mask
@@ -100,8 +107,8 @@ def process_image(
             else:
                 train_mask = MaskGenerator.random_mask(meas_h, meas_w, keep_ratio=train_keep_ratio).to(device)
                 val_mask = 1.0 - train_mask
-            train_mask3 = MaskGenerator.expand_mask_channels(train_mask, meas_channels)
-            val_mask3 = MaskGenerator.expand_mask_channels(val_mask, meas_channels)
+            train_mask3 = MaskGenerator.expand_mask_channels(train_mask, measurement.shape[1])
+            val_mask3 = MaskGenerator.expand_mask_channels(val_mask, measurement.shape[1])
             y_train = (train_mask3 * measurement).detach()
             y_val = (val_mask3 * measurement).detach()
         earlystop = SimpleHoldOutStop(patience=1000, best_k=early_stop_best_k)
@@ -138,7 +145,7 @@ def process_image(
         if early_stop == "holdout_simple":
             if op_cloud_removal:
                 pred_measurement = forward_op.forward(x_0, mask=cloud_mask)
-                loss = criterion(train_weight3 * pred_measurement, y_train)
+                loss = criterion(train_mask3 * pred_measurement, y_train)
             else:
                 if op_inpainting:
                     pred_measurement = forward_op.forward(x_0, mask=mask_3ch)
@@ -178,7 +185,7 @@ def process_image(
             
             if early_stop == "holdout_simple":
                 if op_cloud_removal:
-                    val_loss = criterion(val_weight3 * pred_measurement, y_val).item()
+                    val_loss = criterion(val_mask3 * pred_measurement, y_val).item()
                 else:
                     val_loss = criterion(val_mask3 * pred_measurement, y_val).item()
                 stop_flag, best_epoch = earlystop.update(val_loss, iteration)
@@ -266,7 +273,7 @@ def main():
         "--task",
         type=str,
         required=True,
-        choices=["inpainting", "gaussian", "super", "nonlinear", "cloud20", "cloud40", "cloud60", "cloud80", "cloud100"],
+        choices=["inpainting", "gaussian", "super", "nonlinear", "cloud10", "cloud20", "cloud30","cloud40","cloud50", "cloud60", "cloud70","cloud80","cloud90", "cloud100"],
     )
     parser.add_argument("--dataset", type=str, required=True, choices=["celeba", "church", "bedroom", "whu"])
     parser.add_argument("--model", type=str, required=True, choices=["celeba", "church", "bedroom", "whu"])
@@ -297,10 +304,15 @@ def main():
     print(f"Using device: {device}")
 
     task_choice_name = {
+        "cloud10": "cloud_removal10",
         "cloud20": "cloud_removal20",
+        "cloud30": "cloud_removal30",
         "cloud40": "cloud_removal40", 
+        "cloud50": "cloud_removal50",
         "cloud60": "cloud_removal60", 
+        "cloud70": "cloud_removal70", 
         "cloud80": "cloud_removal80", 
+        "cloud90": "cloud_removal90", 
         "cloud100": "cloud_removal100", 
         "inpainting" : "inpainting", 
         "gaussian":"gaussian_blur", 

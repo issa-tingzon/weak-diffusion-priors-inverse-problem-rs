@@ -15,6 +15,7 @@ import matplotlib.pyplot as plt
 from torchvision.utils import make_grid
 from diffusers import DDPMPipeline
 from diffusers.utils import make_image_grid
+from matplotlib.lines import Line2D
 
 
 def load_mean_results(result_dir, verbose: bool = True):
@@ -57,42 +58,201 @@ def load_mean_results(result_dir, verbose: bool = True):
     return results
 
 
-def plot_results(result_dirs, labels=None):
-    metrics = ["PSNR", "SSIM", "LPIPS"]
-
-    all_results = [
-        load_mean_results(result_dir, verbose=False)
-        for result_dir in result_dirs
-    ]
-    if labels is None:
-        labels = [str(i) for i in range(len(all_results))]
-
-    fig, axes = plt.subplots(1, 3, figsize=(15, 4))
-
-    for ax, metric in zip(axes, metrics):
-        means = [r[metric]["mean"] for r in all_results]
-        stds = [r[metric]["std"] for r in all_results]
-
-        ax.errorbar(
-            labels, means, yerr=stds,
-            marker="o", capsize=4
-        )
-
-        ax.set_title(metric)
-        ax.set_xlabel("Cloud opacity")
-        ax.set_ylabel(metric)
-        ax.grid(alpha=0.3)
-
-    plt.tight_layout()
-    plt.show()
-
 def generate_result_dirs(exp, model, dataset, tasks):
     return [
         f"results/{exp}_result/{model}/{dataset}/{task}"
         for task in tasks
     ]
 
-def visualize_recon(stem, data_dir, results_dir, fontsize=25):
+
+
+
+def plot_results(
+    configs,
+    labels=None,
+    tasks=None,
+    opacities=[10, 20, 30, 40, 50, 60, 70, 80, 90, 100],
+):
+    metrics = ["PSNR", "SSIM", "LPIPS"]
+
+    if tasks is None:
+        tasks = [f"cloud{i}" for i in opacities]
+
+    if labels is None:
+        labels = [
+            f"{c['model']}/{c['dataset']}/{c['exp']}"
+            for c in configs
+        ]
+
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4))
+    x = np.arange(len(opacities))
+
+    colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+
+    for i, (config, legend_label) in enumerate(zip(configs, labels)):
+        result_dirs = generate_result_dirs(
+            exp=config["exp"],
+            model=config["model"],
+            dataset=config["dataset"],
+            tasks=tasks
+        )
+
+        all_results = [
+            load_mean_results(result_dir, verbose=False)
+            for result_dir in result_dirs
+        ]
+
+        color = colors[i % len(colors)]
+
+        for ax, metric in zip(axes, metrics):
+            means = np.array([r[metric]["mean"] for r in all_results])
+            stds = np.array([r[metric]["std"] for r in all_results])
+
+            # 95% confidence interval
+            lower = means - stds
+            upper = means + stds
+
+            ax.plot(
+                x,
+                means,
+                marker="o",
+                markersize=5,
+                linewidth=2,
+                color=color,
+                label=legend_label,
+            )
+
+            ax.fill_between(
+                x,
+                lower,
+                upper,
+                color=color,
+                alpha=0.15,
+                linewidth=0,
+            )
+
+            ax.set_title(metric)
+            ax.set_xticks(x)
+            ax.set_xticklabels(opacities)
+            ax.set_xlabel("Cloud opacity (%)")
+
+            ylabel = "PSNR (dB)" if metric == "PSNR" else metric
+            ax.set_ylabel(ylabel)
+
+            if metric == "PSNR":
+                ax.set_ylim(20, 30)
+            elif metric == "LPIPS":
+                ax.set_ylim(0.1, 0.7)
+            else:
+                ax.set_ylim(0.4, 1.0)
+
+            ax.grid(alpha=0.25)
+
+    for ax in axes:
+        ax.legend(frameon=False)
+    plt.tight_layout()
+    plt.show()
+
+
+
+
+from pathlib import Path
+import numpy as np
+import matplotlib.pyplot as plt
+
+
+
+def visualize_comparison(
+    stem,
+    results_dirs,
+    original_dir,
+    opacities=(20, 40, 60, 80, 100),
+    fontsize=25,
+):
+    approaches = list(results_dirs.keys())
+
+    n_rows = 2 + len(approaches)
+    n_cols = len(opacities)
+
+    fig = plt.figure(figsize=(4 * n_cols, 4 * n_rows))
+    gs = fig.add_gridspec(
+        n_rows, n_cols,
+        hspace=0.25,
+        wspace=0.05,
+    )
+
+    # Original image: centered at the top
+    original = plt.imread(Path(original_dir) / f"{stem}.png")
+
+    ax_original = fig.add_subplot(gs[0, :])
+    ax_original.imshow(original)
+    ax_original.axis("off")
+    ax_original.set_title("Reference", fontsize=fontsize)
+
+    # Corrupted images
+    first_root = next(iter(results_dirs.values()))
+
+    for col, opacity in enumerate(opacities):
+        ax = fig.add_subplot(gs[1, col])
+
+        cloud_dir = Path(first_root) / f"cloud{opacity}"
+
+        measurement = np.load(
+            cloud_dir / "measure" / f"{stem}_measure.npy"
+        ).squeeze()
+
+        measurement = measurement.transpose(1, 2, 0)
+        measurement_vis = np.clip((measurement + 1) / 2, 0, 1)
+
+        ax.imshow(measurement_vis)
+        ax.set_title(f"{opacity}%", fontsize=fontsize)
+        ax.axis("off")
+
+    # Reconstructions
+    for row, (approach, root_dir) in enumerate(
+        results_dirs.items(), start=2
+    ):
+        axes = []
+
+        for col, opacity in enumerate(opacities):
+            ax = fig.add_subplot(gs[row, col])
+            axes.append(ax)
+
+            cloud_dir = Path(root_dir) / f"cloud{opacity}"
+
+            suffix = (
+                "_es_recon.npy"
+                if "weak" in str(root_dir).lower()
+                else "_recon.npy"
+            )
+
+            reconstruction = np.load(
+                cloud_dir / "recon" / f"{stem}{suffix}"
+            ).squeeze()
+
+            reconstruction = reconstruction.transpose(1, 2, 0)
+
+            ax.imshow(np.clip(reconstruction, 0, 1))
+            ax.axis("off")
+
+        # Approach label to the left of the first reconstruction
+        axes[0].text(
+            -0.02, 0.5,
+            approach,
+            transform=axes[0].transAxes,
+            ha="right",
+            va="center",
+            fontsize=fontsize,
+            rotation=90,
+            clip_on=False,
+        )
+
+    plt.tight_layout()
+    plt.show()
+
+
+
+def visualize_recon(stem, data_dir, results_dir, fontsize=30):
     data_dir = Path(data_dir)
 
     original = np.array(
@@ -127,29 +287,55 @@ def visualize_recon(stem, data_dir, results_dir, fontsize=25):
     plt.tight_layout()
     plt.show()
 
+    metrics_file = result_dir / "recon" / f"{stem}_metrics.npz"
+    metrics = np.load(metrics_file)
+
+    psnr = float(metrics["final_psnr"])
+    ssim = float(metrics["final_ssim"])
+    lpips = float(metrics["final_lpips"])
+
+    print(f"PSNR:  {psnr:.4f}")
+    print(f"SSIM:  {ssim:.4f}")
+    print(f"LPIPS: {lpips:.4f}")
 
 
-def visualize_process(directory):
+
+def visualize_process(directory, label="Process", fontsize=18):
     directory = Path(directory)
     files = sorted(directory.glob("*.npy"))
 
+    iterations = ["Iteration 1", "5", "10", "100", "1000"]
+
     n_images = len(files)
     fig, axes = plt.subplots(1, n_images, figsize=(5 * n_images, 5))
-
-    # Handle the single-image case
     axes = np.atleast_1d(axes)
 
-    for ax, file in zip(axes, files):
+    for i, (ax, file) in enumerate(zip(axes, files)):
         image = np.load(file).squeeze()
 
         if image.shape[0] == 3:
             image = image.transpose(1, 2, 0)
 
         ax.imshow(image[..., :3])
-        ax.set_title(file.name)
+        ax.set_title(iterations[i], fontsize=fontsize, pad=8)
         ax.axis("off")
 
-    plt.tight_layout()
+    fig.text(
+        0.01, 0.5, label,
+        rotation=90,
+        va="center",
+        ha="center",
+        fontsize=fontsize
+    )
+
+    fig.subplots_adjust(
+        left=0.035,
+        right=0.99,
+        top=0.88,
+        bottom=0.02,
+        wspace=0.05
+    )
+
     plt.show()
 
 
